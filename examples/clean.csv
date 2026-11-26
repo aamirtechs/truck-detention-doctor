@@ -1,0 +1,5 @@
+load_id,broker,shipper,appointment_at,check_in,check_out,free_hours,detention_rate,billed_amount,paid_amount,claim_filed_at
+C-201,Acme Logistics,Walmart DC 6012,2026-10-01 08:00,2026-10-01 08:00,2026-10-01 12:00,2,75.00,150.00,150.00,2026-10-02
+C-202,Beta Freight,Kroger DC 88,2026-10-05 07:00,2026-10-05 07:00,2026-10-05 08:30,2,65.00,,,
+C-203,Gamma Transport,US Foods Dallas,2026-10-08 06:00,2026-10-08 06:00,2026-10-08 09:00,2,60.00,60.00,60.00,2026-10-09
+C-204,Delta Carriers,Home Depot DC,2026-10-12 11:00,2026-10-12 11:00,2026-10-12 16:00,2,80.00,240.00,240.00,2026-10-13

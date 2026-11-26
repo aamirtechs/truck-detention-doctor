@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "truck-detention-doctor"
+version = "1.0.0"
+description = "Audit a detention billing CSV export for unbilled, underbilled, and underpaid detention"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+truck-detention-doctor = "truck_detention_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["truck_detention_doctor"]

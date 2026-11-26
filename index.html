@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Truck Detention Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Truck Detention Doctor</h1><p>Audit a detention billing CSV export for unbilled, underbilled, and underpaid detention.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a detention billing CSV export here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-free">Free hours <span class="hint">(--free-hours)</span></label><input type="number" id="opt-free" step="any" value="2"></div>
+<div><label for="opt-minrate">Min rate ($) <span class="hint">(--min-rate)</span></label><input type="number" id="opt-minrate" step="any" value="50"></div>
+<div><label for="opt-claimdays">Claim days <span class="hint">(--claim-days)</span></label><input type="number" id="opt-claimdays" step="1" value="7"></div>
+<div><label for="opt-asof">As of date <span class="hint">(--as-of)</span></label><input type="text" id="opt-asof" value="2026-11-18"></div>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="sample-clean" type="button">Load clean sample</button><button class="alt" id="sample-warnings" type="button">Load warnings-only sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/truck-detention-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of zendesk_user_doctor.py. No DOM access in this block.
+function pyRepr(v) {
+  if (v === null || v === undefined) return "None";
+  if (typeof v === "string") {
+    var hasSingle = v.indexOf("'") >= 0, hasDouble = v.indexOf('"') >= 0;
+    var quote = (hasSingle && !hasDouble) ? '"' : "'";
+    var out = "";
+    for (var i = 0; i < v.length; i++) {
+      var ch = v[i], code = v.charCodeAt(i);
+      if (ch === "\\") out += "\\\\";
+      else if (ch === quote) out += "\\" + quote;
+      else if (ch === "\n") out += "\\n";
+      else if (ch === "\r") out += "\\r";
+      else if (ch === "\t") out += "\\t";
+      else if (code < 32 || code === 127) out += "\\x" + ("0" + code.toString(16)).slice(-2);
+      else out += ch;
+    }
+    return quote + out + quote;
+  }
+  return String(v);
+}
+function parseCsvRows(text) {
+  text = String(text == null ? "" : text).replace(/^\uFEFF/, "");
+  var rows = [], row = [], field = "", inQuotes = false, atFieldStart = true, i, ch;
+  for (i = 0; i < text.length; i++) {
+    ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += ch;
+    } else if (ch === '"' && atFieldStart) { inQuotes = true; atFieldStart = false; }
+    else if (ch === ",") { row.push(field); field = ""; atFieldStart = true; }
+    else if (ch === "\r") { /* handled by \n; a lone \r also ends the row below */ if (text[i + 1] !== "\n") { row.push(field); field = ""; rows.push(row); row = []; atFieldStart = true; } }
+    else if (ch === "\n") { row.push(field); field = ""; rows.push(row); row = []; atFieldStart = true; }
+    else { field += ch; atFieldStart = false; }
+  }
+  if (field !== "" || row.length || inQuotes) { row.push(field); rows.push(row); }
+  return rows;
+}
+function daysInMonth(y, mo) {
+  return [31, (y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+}
+function makeTs(y, mo, d, hh, mi, ss, micro, offsetMin) {
+  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) return null;
+  if (hh > 23 || mi > 59 || ss > 59) return null;
+  if (offsetMin === null || offsetMin === undefined) offsetMin = 0;
+  if (offsetMin < -1439 || offsetMin > 1439) return null;
+  var wallUs = (((Date.UTC(y, mo - 1, d, hh, mi, ss) / 1000) * 1000000) + micro);
+  return { us: wallUs - offsetMin * 60000000, wallUs: wallUs };
+}
+function parseTimestamp(text) {
+  if (text === null || text === undefined) return null;
+  text = String(text).trim();
+  if (!text) return null;
+  var candidate = text;
+  var m;
+  // datetime.fromisoformat path (with trailing Z handled like Python).
+  var isoText = candidate;
+  if (/[Zz]$/.test(isoText)) isoText = isoText.slice(0, -1) + "+00:00";
+  m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([+-]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?)?$/.exec(isoText);
+  if (m && (m[4] !== undefined || m[8] === undefined)) {
+    var micro = 0;
+    if (m[7]) micro = parseInt((m[7] + "000000").slice(0, 6), 10);
+    var off = 0;
+    if (m[8]) {
+      var om = /^([+-])(\d{2}):(\d{2})/.exec(m[8]);
+      off = (parseInt(om[2], 10) * 60 + parseInt(om[3], 10)) * (om[1] === "-" ? -1 : 1);
+    }
+    var ts = makeTs(+m[1], +m[2], +m[3], m[4] ? +m[4] : 0, m[5] ? +m[5] : 0, m[6] ? +m[6] : 0, micro, off);
+    if (ts) return ts;
+  }
+  // strptime fallback formats, in the Python order.
+  var fmts = [
+    [/^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{1,2}):(\d{1,2})$/, "ymd"],
+    [/^(\d{4})-(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{1,2}):(\d{1,2})$/, "ymd"],
+    [/^(\d{4})-(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{1,2})$/, "ymd"],
+    [/^(\d{4})-(\d{1,2})-(\d{1,2})$/, "ymd"],
+    [/^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{1,2})$/, "dmy"],
+    [/^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{1,2})$/, "mdy"],
+    [/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, "dmy"],
+    [/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, "mdy"]
+  ];
+  for (var i = 0; i < fmts.length; i++) {
+    m = fmts[i][0].exec(candidate);
+    if (!m) continue;
+    var y, mo, d;
+    if (fmts[i][1] === "ymd") { y = +m[1]; mo = +m[2]; d = +m[3]; }
+    else if (fmts[i][1] === "dmy") { d = +m[1]; mo = +m[2]; y = +m[3]; }
+    else { mo = +m[1]; d = +m[2]; y = +m[3]; }
+    var base = fmts[i][1] === "ymd" ? 4 : 4;
+    var hh = m[base] !== undefined ? +m[base] : 0;
+    var mi = m[base + 1] !== undefined ? +m[base + 1] : 0;
+    var ss = m[base + 2] !== undefined ? +m[base + 2] : 0;
+    var t2 = makeTs(y, mo, d, hh, mi, ss, 0, 0);
+    if (t2) return t2;
+  }
+  return null;
+}
+function fmtDate(ts) {
+  var dt = new Date(ts.wallUs / 1000);
+  function p(n, w) { var s = String(n); while (s.length < w) s = "0" + s; return s; }
+  return p(dt.getUTCFullYear(), 4) + "-" + p(dt.getUTCMonth() + 1, 2) + "-" + p(dt.getUTCDate(), 2);
+}
+function fmtDateTime(ts) {
+  var dt = new Date(ts.wallUs / 1000);
+  function p(n, w) { var s = String(n); while (s.length < w) s = "0" + s; return s; }
+  return fmtDate(ts) + " " + p(dt.getUTCHours(), 2) + ":" + p(dt.getUTCMinutes(), 2);
+}
+function fmt1(x) { return x.toFixed(1); }
+// Decimals are {c: BigInt coefficient, e: exponent} with value c * 10^e,
+// mirroring Python Decimal behaviour for the operations used here.
+function Dec(v) {
+  if (v && typeof v === "object" && typeof v.c === "bigint") return v;
+  var s = String(v).trim();
+  s = s.replace(/(\d)_(?=\d)/g, "$1");
+  var m = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!m) throw new Error("not a number: " + s);
+  var intPart = m[2] || "";
+  var fracPart = (m[3] !== undefined ? m[3] : (m[4] || ""));
+  var exp = (m[5] ? parseInt(m[5], 10) : 0) - fracPart.length;
+  var digits = (intPart + fracPart).replace(/^0+/, "");
+  if (digits === "") return { c: 0n, e: exp };
+  var c = BigInt(digits);
+  if (m[1] === "-") c = -c;
+  return { c: c, e: exp };
+}
+function decStr(d) {
+  if (d.c === 0n) {
+    if (d.e >= 0) return "0" + "0".repeat(d.e);
+    var z = "0.";
+    for (var i = 0; i < -d.e - 1; i++) z += "0";
+    return z + "0";
+  }
+  var neg = d.c < 0n;
+  var digits = (neg ? -d.c : d.c).toString();
+  var out;
+  if (d.e >= 0) out = digits + "0".repeat(d.e);
+  else {
+    var pos = digits.length + d.e;
+    if (pos > 0) out = digits.slice(0, pos) + "." + digits.slice(pos);
+    else out = "0." + "0".repeat(-pos) + digits;
+  }
+  return (neg ? "-" : "") + out;
+}
+function decAdd(a, b) {
+  var e = Math.min(a.e, b.e);
+  var ca = a.c * (10n ** BigInt(a.e - e));
+  var cb = b.c * (10n ** BigInt(b.e - e));
+  return { c: ca + cb, e: e };
+}
+function decSub(a, b) { return decAdd(a, { c: -b.c, e: b.e }); }
+function decMul(a, b) { return { c: a.c * b.c, e: a.e + b.e }; }
+function decCmp(a, b) {
+  var d = decSub(a, b);
+  return d.c < 0n ? -1 : (d.c > 0n ? 1 : 0);
+}
+function decAbs(a) { return a.c < 0n ? { c: -a.c, e: a.e } : a; }
+function decDiv(a, b) {
+  if (b.c === 0n) throw new Error("division by zero");
+  if (a.c === 0n) return { c: 0n, e: 0 };
+  var neg = (a.c < 0n) !== (b.c < 0n);
+  var num = a.c < 0n ? -a.c : a.c;
+  var den = b.c < 0n ? -b.c : b.c;
+  var baseExp = a.e - b.e;
+  var s = 28 - (num.toString().length - den.toString().length);
+  var q = 0n;
+  for (var tries = 0; tries < 5; tries++) {
+    var N, Dd;
+    if (s >= 0) { N = num * (10n ** BigInt(s)); Dd = den; }
+    else { N = num; Dd = den * (10n ** BigInt(-s)); }
+    q = N / Dd;
+    var r = N % Dd;
+    var twice = r * 2n;
+    if (twice > Dd || (twice === Dd && (q & 1n) === 1n)) q += 1n;
+    var dl = q.toString().length;
+    if (dl === 28) break;
+    s += (28 - dl);
+  }
+  var e = baseExp - s;
+  while (q !== 0n && q % 10n === 0n) { q = q / 10n; e += 1; }
+  return { c: neg ? -q : q, e: e };
+}
+function decQuantize2(a, halfUp) {
+  if (a.e === -2) return { c: a.c, e: -2 };
+  if (a.e > -2) return { c: a.c * (10n ** BigInt(a.e + 2)), e: -2 };
+  var div = 10n ** BigInt(-2 - a.e);
+  var neg = a.c < 0n;
+  var abs = neg ? -a.c : a.c;
+  var q = abs / div;
+  var r = abs % div;
+  if (halfUp) { if (r * 2n >= div) q += 1n; }
+  else if (r * 2n > div || (r * 2n === div && (q & 1n) === 1n)) q += 1n;
+  return { c: neg ? -q : q, e: -2 };
+}
+function moneyStr(amount) {
+  var s = decStr(decQuantize2(amount, false));
+  var neg = s.charAt(0) === "-";
+  if (neg) s = s.slice(1);
+  var parts = s.split(".");
+  var intPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return "$" + (neg ? "-" : "") + intPart + "." + parts[1];
+}
+function fmtHours(hours) {
+  var c = hours.c, e = hours.e;
+  if (c === 0n) return "0";
+  while (c % 10n === 0n) { c = c / 10n; e += 1; }
+  return decStr({ c: c, e: e });
+}
+function hoursText(hours) {
+  if (decCmp(hours, Dec(1)) === 0) return "1 billable hour";
+  return fmtHours(hours) + " billable hours";
+}
+function parseMoney(text) {
+  if (text === null || text === undefined) return [null, true];
+  var t = String(text).trim().split("$").join("").split(",").join("");
+  if (!t) return [null, true];
+  var amount;
+  try { amount = Dec(t); } catch (e) { return [null, false]; }
+  if (decCmp(amount, Dec(0)) < 0) return [null, false];
+  return [amount, true];
+}
+function parseHours(text) {
+  if (text === null || text === undefined) return [null, true];
+  var t = String(text).trim();
+  if (!t) return [null, true];
+  var hours;
+  try { hours = Dec(t); } catch (e) { return [null, false]; }
+  if (decCmp(hours, Dec(0)) < 0) return [null, false];
+  return [hours, true];
+}
+function F(load, rule, severity, message) { return { load: load, rule: rule, severity: severity, message: message }; }
+function findingStr(f) { return f.severity.toUpperCase() + " [" + f.rule + "] " + f.load + ": " + f.message; }
+function findColumn(headerSet, names) {
+  for (var i = 0; i < names.length; i++) if (headerSet[names[i]] !== undefined) return names[i];
+  return null;
+}
+function padRight(s, w) { s = String(s); while (s.length < w) s += " "; return s; }
+function padLeft(s, w) { s = String(s); while (s.length < w) s = " " + s; return s; }
+var CENT = Dec("0.01"), MISMATCH_TOL = Dec("0.25");
+window.runTool = function (inputText, options) {
+  options = options || {};
+  var freeDefault, minRate;
+  try { freeDefault = Dec(options.freeHours === undefined || options.freeHours === "" ? "2" : String(options.freeHours)); }
+  catch (e) { return "error: --free-hours is not a valid number\n"; }
+  try { minRate = Dec(options.minRate === undefined || options.minRate === "" ? "50" : String(options.minRate)); }
+  catch (e) { return "error: --min-rate is not a valid number\n"; }
+  var claimDays = options.claimDays === undefined || options.claimDays === "" ? 7 : parseInt(options.claimDays, 10);
+  var asOfText = options.asOf === undefined || options.asOf === "" ? "2026-11-18" : String(options.asOf);
+  var asOf = parseTimestamp(asOfText);
+  if (asOf === null) return "error: --as-of " + pyRepr(asOfText) + " is not a readable date\n";
+  var rows = parseCsvRows(inputText || "");
+  if (!rows.length) return "error: input is empty, no header row found\n";
+  var header = rows[0].map(function (n) { return String(n).trim(); });
+  var headerSet = {};
+  header.forEach(function (n, i) { headerSet[n] = i; });
+  var idColumn = findColumn(headerSet, ["load_id", "load", "id"]);
+  if (idColumn === null) return "error: input has no load_id column (header is: " + header.join(", ") + ")\n";
+  var brokerColumn = findColumn(headerSet, ["broker", "broker_name"]);
+  var shipperColumn = findColumn(headerSet, ["shipper", "shipper_receiver", "receiver", "facility", "location"]);
+  var appointmentColumn = findColumn(headerSet, ["appointment_at", "appointment", "appointment_time"]);
+  var checkInColumn = findColumn(headerSet, ["check_in", "check_in_at", "checkin"]);
+  var checkOutColumn = findColumn(headerSet, ["check_out", "check_out_at", "checkout"]);
+  var freeHoursColumn = findColumn(headerSet, ["free_hours", "free_time_hours", "free_time"]);
+  var rateColumn = findColumn(headerSet, ["detention_rate", "rate", "rate_per_hour", "hourly_rate"]);
+  var billedColumn = findColumn(headerSet, ["billed_amount", "billed", "billed_detention"]);
+  var paidColumn = findColumn(headerSet, ["paid_amount", "paid", "paid_detention"]);
+  var claimColumn = findColumn(headerSet, ["claim_filed_at", "claim_filed", "claim_date", "claim_filed_date"]);
+  function cell(cells, col) { return col === null ? "" : (cells[col] !== undefined ? cells[col] : ""); }
+  var findings = [], loads = [];
+  var seenIds = {};
+  for (var r = 1; r < rows.length; r++) {
+    var row = rows[r];
+    var lineNumber = r + 1;
+    if (!row.length || row.every(function (c) { return !String(c).trim(); })) continue;
+    if (row.length !== header.length) {
+      findings.push(F("row " + lineNumber, "malformed-row", "error",
+        "row has " + row.length + " fields but the header has " + header.length + ", so the row was skipped"));
+      continue;
+    }
+    var cells = {};
+    header.forEach(function (n, i) { cells[n] = String(row[i]).trim(); });
+    var loadId = cells[idColumn] || ("row " + lineNumber);
+    if (seenIds[loadId]) {
+      findings.push(F(loadId, "duplicate-claim", "error",
+        "load id appears more than once in the export, so the detention was claimed twice"));
+    } else seenIds[loadId] = true;
+    var load = {
+      id: loadId, broker: cell(cells, brokerColumn), shipper: cell(cells, shipperColumn),
+      appointmentAt: null, checkIn: null, checkOut: null, freeHours: null, rate: null,
+      billed: null, paid: null, claimFiledAt: null,
+      waitHours: null, billableHours: null, billableAmount: null
+    };
+    var timeCols = [
+      [appointmentColumn, "appointmentAt", "appointment_at"],
+      [checkInColumn, "checkIn", "check_in"],
+      [checkOutColumn, "checkOut", "check_out"],
+      [claimColumn, "claimFiledAt", "claim_filed_at"]
+    ];
+    timeCols.forEach(function (tc) {
+      if (tc[0] === null) return;
+      var raw = cells[tc[0]];
+      if (!raw) return;
+      var parsed = parseTimestamp(raw);
+      if (parsed === null) {
+        findings.push(F(loadId, "invalid-timestamp", "error", tc[2] + " " + pyRepr(raw) + " is not a readable date"));
+      } else load[tc[1]] = parsed;
+    });
+    [["checkIn", "check_in"], ["checkOut", "check_out"], ["claimFiledAt", "claim_filed_at"]].forEach(function (kc) {
+      var value = load[kc[0]];
+      if (value !== null && value.us > asOf.us) {
+        findings.push(F(loadId, "future-timestamp", "error",
+          kc[1] + " " + fmtDateTime(value) + " is after the as-of date " + fmtDateTime(asOf)));
+      }
+    });
+    if (checkInColumn !== null && !cells[checkInColumn]) {
+      findings.push(F(loadId, "missing-times", "error", "check_in is empty, so the wait time cannot be computed"));
+    }
+    if (checkOutColumn !== null && !cells[checkOutColumn]) {
+      findings.push(F(loadId, "missing-times", "error", "check_out is empty, so the wait time cannot be computed"));
+    }
+    if (freeHoursColumn !== null) {
+      var fh = parseHours(cells[freeHoursColumn]);
+      if (!fh[1]) {
+        findings.push(F(loadId, "invalid-free-hours", "warning",
+          "free_hours " + pyRepr(cells[freeHoursColumn]) + " is not a valid number of hours, so the default of " + fmtHours(freeDefault) + " hours was used"));
+        load.freeHours = freeDefault;
+      } else if (fh[0] !== null) load.freeHours = fh[0];
+    }
+    if (load.freeHours === null) load.freeHours = freeDefault;
+    if (rateColumn !== null) {
+      var rt = parseMoney(cells[rateColumn]);
+      if (!rt[1]) {
+        findings.push(F(loadId, "invalid-amount", "error",
+          "detention_rate " + pyRepr(cells[rateColumn]) + " is not a valid non-negative amount, so the billable amount could not be computed"));
+      } else load.rate = rt[0];
+    }
+    [[billedColumn, "billed", "billed_amount"], [paidColumn, "paid", "paid_amount"]].forEach(function (mc) {
+      if (mc[0] === null) return;
+      var amt = parseMoney(cells[mc[0]]);
+      if (!amt[1]) {
+        findings.push(F(loadId, "invalid-amount", "error",
+          mc[2] + " " + pyRepr(cells[mc[0]]) + " is not a valid non-negative amount, so it was left out of the money totals"));
+      } else load[mc[1]] = amt[0];
+    });
+    // compute_billable
+    (function () {
+      var ci = load.checkIn, co = load.checkOut;
+      if (ci === null || co === null) return;
+      if (ci.us > asOf.us || co.us > asOf.us) return;
+      if (co.us < ci.us) return;
+      var seconds = Dec(String((co.us - ci.us) / 1000000));
+      var wait = decQuantize2(decDiv(seconds, Dec(3600)), true);
+      load.waitHours = wait;
+      var billable = decSub(wait, load.freeHours);
+      if (decCmp(billable, Dec(0)) < 0) billable = Dec(0);
+      load.billableHours = decQuantize2(billable, true);
+      if (load.rate === null) return;
+      load.billableAmount = decQuantize2(decMul(load.billableHours, load.rate), true);
+    })();
+    loads.push(load);
+  }
+  loads.forEach(function (load) {
+    var loadId = load.id;
+    var checkIn = load.checkIn, checkOut = load.checkOut, claim = load.claimFiledAt;
+    var billableHours = load.billableHours, billableAmount = load.billableAmount;
+    var billed = load.billed, paid = load.paid, rate = load.rate;
+    if (!load.broker) {
+      findings.push(F(loadId, "missing-broker", "warning", "load has no broker name, so it cannot be counted in the per-broker summary"));
+    }
+    if (checkIn !== null && checkOut !== null && checkOut.us < checkIn.us) {
+      findings.push(F(loadId, "checkout-before-checkin", "error",
+        "check_out " + fmtDateTime(checkOut) + " is before check_in " + fmtDateTime(checkIn)));
+    }
+    if (claim !== null && checkOut !== null && checkOut.us <= asOf.us && claim.us < checkOut.us) {
+      findings.push(F(loadId, "claim-before-checkout", "error",
+        "claim_filed_at " + fmtDate(claim) + " is before check_out " + fmtDate(checkOut) + ", so the claim was filed before the wait ended"));
+    }
+    if (billableHours === null) return;
+    if (decCmp(billableHours, Dec(0)) > 0 && rate === null) {
+      findings.push(F(loadId, "missing-rate", "warning",
+        "load waited " + fmtHours(billableHours) + " billable hours but no detention_rate was recorded, so the billable amount could not be computed"));
+    }
+    if (rate !== null && decCmp(rate, minRate) < 0) {
+      findings.push(F(loadId, "low-detention-rate", "warning",
+        "detention_rate " + moneyStr(rate) + " is below the minimum of " + moneyStr(minRate) + " per hour"));
+    }
+    var billedAmount = billed !== null ? billed : Dec(0);
+    if (billableAmount === null) {
+      if (claim === null && decCmp(billedAmount, Dec(0)) === 0) {
+        findings.push(F(loadId, "unbilled-detention", "error",
+          "load waited " + hoursText(billableHours) + " but no claim was filed and nothing was billed"));
+      }
+      return;
+    }
+    if (decCmp(billableHours, Dec(0)) === 0) {
+      if (decCmp(billedAmount, Dec(0)) > 0) {
+        findings.push(F(loadId, "billed-no-detention", "warning",
+          "load waited inside the free time but " + moneyStr(billedAmount) + " was billed anyway"));
+      }
+      return;
+    }
+    if (claim === null && decCmp(billedAmount, Dec(0)) === 0) {
+      findings.push(F(loadId, "unbilled-detention", "error",
+        "load waited " + hoursText(billableHours) + " worth " + moneyStr(billableAmount) + " but no claim was filed and nothing was billed"));
+    }
+    if (billed !== null && decCmp(billed, decSub(billableAmount, CENT)) < 0) {
+      findings.push(F(loadId, "underbilled-rate", "error",
+        "billed " + moneyStr(billed) + " but the contracted rate gives " + moneyStr(billableAmount) + " for " + hoursText(billableHours) + ", " + moneyStr(decSub(billableAmount, billed)) + " short"));
+    }
+    if (billed !== null && decCmp(billed, decAdd(billableAmount, CENT)) > 0) {
+      findings.push(F(loadId, "overbilled-rate", "warning",
+        "billed " + moneyStr(billed) + " but the contracted rate gives " + moneyStr(billableAmount) + " for " + hoursText(billableHours) + ", " + moneyStr(decSub(billed, billableAmount)) + " over"));
+    }
+    if (billed !== null && rate !== null && decCmp(rate, Dec(0)) > 0 && decCmp(billed, Dec(0)) > 0) {
+      var implied = decQuantize2(decDiv(billed, rate), true);
+      if (decCmp(decAbs(decSub(implied, billableHours)), MISMATCH_TOL) > 0) {
+        findings.push(F(loadId, "billed-hours-mismatch", "warning",
+          "billed " + moneyStr(billed) + " at " + moneyStr(rate) + " per hour implies " + fmtHours(implied) + " billed hours, but check-in to check-out minus free time gives " + hoursText(billableHours)));
+      }
+    }
+    if (claim === null && decCmp(billedAmount, Dec(0)) > 0) {
+      findings.push(F(loadId, "billed-no-claim", "warning",
+        "billed " + moneyStr(billedAmount) + " but no claim_filed_at was recorded, so the claim cannot be chased"));
+    }
+    if (paid !== null && billed !== null && decCmp(paid, billed) < 0) {
+      findings.push(F(loadId, "underpaid-detention", "error",
+        "paid " + moneyStr(paid) + " against a billed " + moneyStr(billed) + ", " + moneyStr(decSub(billed, paid)) + " short"));
+    }
+    if (claim !== null && checkOut !== null && checkOut.us <= asOf.us) {
+      var deadlineUs = checkOut.us + claimDays * 86400000000;
+      var deadlineWall = checkOut.wallUs + claimDays * 86400000000;
+      if (claim.us > deadlineUs) {
+        var lateDays = Math.floor((claim.us - deadlineUs) / 86400000000);
+        findings.push(F(loadId, "late-claim", "error",
+          "claim filed " + fmtDate(claim) + ", " + lateDays + " days after the " + claimDays + "-day deadline (" + fmtDate({ wallUs: deadlineWall }) + ")"));
+      }
+    }
+  });
+  var errors = findings.filter(function (f) { return f.severity === "error"; }).length;
+  var warnings = findings.length - errors;
+  var totalBillable = Dec(0), totalBilled = Dec(0), totalCollected = Dec(0);
+  loads.forEach(function (l) {
+    if (l.billableAmount !== null) totalBillable = decAdd(totalBillable, l.billableAmount);
+    if (l.billed !== null) totalBilled = decAdd(totalBilled, l.billed);
+    if (l.paid !== null) totalCollected = decAdd(totalCollected, l.paid);
+  });
+  var detentionLoads = loads.filter(function (l) { return l.billableHours !== null && decCmp(l.billableHours, Dec(0)) > 0; }).length;
+  var unbilled = findings.filter(function (f) { return f.rule === "unbilled-detention"; }).length;
+  var underpaid = findings.filter(function (f) { return f.rule === "underpaid-detention"; }).length;
+  var perBroker = {};
+  loads.forEach(function (l) {
+    var broker = l.broker || "(no broker)";
+    var rowB = perBroker[broker] || (perBroker[broker] = { broker: broker, loads: 0, billable: Dec(0), billed: Dec(0), collected: Dec(0) });
+    rowB.loads += 1;
+    if (l.billableAmount !== null) rowB.billable = decAdd(rowB.billable, l.billableAmount);
+    if (l.billed !== null) rowB.billed = decAdd(rowB.billed, l.billed);
+    if (l.paid !== null) rowB.collected = decAdd(rowB.collected, l.paid);
+  });
+  var lines = findings.map(findingStr);
+  lines.push("");
+  lines.push("Loads: " + loads.length + ", findings: " + findings.length + ", errors: " + errors + ", warnings: " + warnings);
+  lines.push("Total billable: " + moneyStr(totalBillable) + ", total billed: " + moneyStr(totalBilled) +
+    ", total collected: " + moneyStr(totalCollected) + ", left on the table: " + moneyStr(decSub(totalBillable, totalCollected)));
+  lines.push("Loads with detention: " + detentionLoads + ", unbilled detention loads: " + unbilled + ", underpaid loads: " + underpaid);
+  lines.push("");
+  lines.push("Per-broker summary:");
+  lines.push(padRight("broker", 16) + " " + padLeft("loads", 6) + " " + padLeft("billable", 12) + " " + padLeft("billed", 12) + " " + padLeft("collected", 12) + " " + padLeft("left", 12));
+  Object.keys(perBroker).sort().forEach(function (key) {
+    var rowB = perBroker[key];
+    var left = decSub(rowB.billable, rowB.collected);
+    lines.push(padRight(rowB.broker, 16) + " " + padLeft(rowB.loads, 6) + " " + padLeft(moneyStr(rowB.billable), 12) + " " +
+      padLeft(moneyStr(rowB.billed), 12) + " " + padLeft(moneyStr(rowB.collected), 12) + " " + padLeft(moneyStr(left), 12));
+  });
+  if (findings.length === 0) { lines.push(""); lines.push("All loads clean."); }
+  return lines.join("\n") + "\n";
+};
+</script>
+<script>
+var SAMPLE = "load_id,broker,shipper,appointment_at,check_in,check_out,free_hours,detention_rate,billed_amount,paid_amount,claim_filed_at\nL-101,Acme Logistics,Walmart DC 6012,2026-10-01 08:00,2026-10-01 08:00,2026-10-01 12:30,2,75.00,187.50,187.50,2026-10-02\nL-102,Acme Logistics,Target DC 554,2026-10-05 09:00,2026-10-05 09:15,2026-10-05 15:15,2,75.00,150.00,150.00,2026-10-06\nL-103,Beta Freight,Kroger DC 88,2026-10-07 07:00,2026-10-07 07:00,2026-10-07 13:00,2,65.00,,,\nL-104,Beta Freight,Sysco Atlanta,2026-10-09 10:00,2026-10-09 10:00,2026-10-09 14:00,2,65.00,130.00,130.00,2026-10-20\nL-105,Gamma Transport,US Foods Dallas,2026-10-12 06:00,2026-10-12 06:30,2026-10-12 10:30,2,70.00,140.00,100.00,2026-10-13\nL-106,Acme Logistics,Walmart DC 6012,2026-10-14 08:00,2026-10-14 08:00,2026-10-14 09:30,2,75.00,50.00,50.00,2026-10-15\nL-107,Delta Carriers,Home Depot DC,2026-10-16 11:00,2026-10-16 11:00,2026-10-16 16:00,2,60.00,180.00,180.00,2026-10-17\nL-108,Delta Carriers,Lowes DC,2026-10-19 08:00,2026-10-19 08:00,2026-10-19 11:00,2,45.00,45.00,45.00,2026-10-20\nL-109,Echo Freight,Amazon Fulfillment,2026-10-21 13:00,2026-10-21 13:00,2026-10-21 18:30,2,80.00,280.00,280.00,2026-10-22\nL-110,Echo Freight,Costco DC,2026-10-23 09:00,2026-10-23 09:00,2026-10-23 12:00,2,80.00,75.00,75.00,2026-10-24\nL-111,Foxtrot Lines,Pepsi Bottling,2026-10-26 07:00,2026-10-26 07:00,2026-10-26 12:00,2,55.00,165.00,,\nL-112,Foxtrot Lines,Coca-Cola DC,2026-10-28 08:00,2026-10-28 08:00,2026-10-28 13:00,2,abc,100.00,100.00,2026-10-29\nL-113,Golf Logistics,Tyson Foods,2026-10-30 06:00,2026-10-30 06:00,2026-10-30 11:00,2,70.00,lots,,2026-10-31\nL-114,Hotel Freight,Nestle DC,2026-11-02 09:00,not-a-time,2026-11-02 14:00,2,75.00,150.00,150.00,2026-11-03\nL-115,Hotel Freight,Kraft Heinz,2026-11-04 08:00,2026-11-04 08:00,2026-12-05 12:00,2,75.00,300.00,300.00,2026-11-05\nL-101,Acme Logistics,Walmart DC 6012,2026-10-01 08:00,2026-10-01 08:00,2026-10-01 12:30,2,75.00,187.50,187.50,2026-10-02\nL-116,Bad Row,111111,2026-10-01,2026-10-02,100.00,30,2026-11-01,2026-10-28,paid,extra-field,another-field\nL-116,Iron Horse Logistics,Anheuser-Busch,2026-11-06 07:00,2026-11-06 07:00,2026-11-06 13:00,2,50.00,200.00,150.00,2026-11-07\nL-117,Iron Horse Logistics,MillerCoors,2026-11-09 10:00,2026-11-09 10:00,2026-11-09 15:00,2,50.00,100.00,100.00,2026-11-10\nL-118,Juliet Freight,Cheerios Plant,2026-11-11 08:00,2026-11-11 08:00,2026-11-11 10:30,2,75.00,37.50,37.50,2026-11-12\nL-119,Juliet Freight,General Mills,2026-11-12 09:00,2026-11-12 09:00,2026-11-12 08:00,2,75.00,,,\nL-120,Kilo Transport,Procter Gamble,2026-11-13 08:00,,2026-11-13 12:00,2,75.00,,,\nL-121,Kilo Transport,Kimberly Clark,2026-11-14 08:00,2026-11-14 08:00,2026-11-14 12:00,two,75.00,150.00,150.00,2026-11-15\nL-122,Lima Logistics,PepsiCo DC,2026-11-16 07:00,2026-11-16 07:00,2026-11-16 11:00,2,75.00,150.00,150.00,2026-11-15\n";
+var SAMPLE_CLEAN = "load_id,broker,shipper,appointment_at,check_in,check_out,free_hours,detention_rate,billed_amount,paid_amount,claim_filed_at\nC-201,Acme Logistics,Walmart DC 6012,2026-10-01 08:00,2026-10-01 08:00,2026-10-01 12:00,2,75.00,150.00,150.00,2026-10-02\nC-202,Beta Freight,Kroger DC 88,2026-10-05 07:00,2026-10-05 07:00,2026-10-05 08:30,2,65.00,,,\nC-203,Gamma Transport,US Foods Dallas,2026-10-08 06:00,2026-10-08 06:00,2026-10-08 09:00,2,60.00,60.00,60.00,2026-10-09\nC-204,Delta Carriers,Home Depot DC,2026-10-12 11:00,2026-10-12 11:00,2026-10-12 16:00,2,80.00,240.00,240.00,2026-10-13\n";
+var SAMPLE_WARNINGS = "load_id,broker,shipper,appointment_at,check_in,check_out,free_hours,detention_rate,billed_amount,paid_amount,claim_filed_at\nW-301,Acme Logistics,Walmart DC 6012,2026-10-01 08:00,2026-10-01 08:00,2026-10-01 11:00,2,40.00,40.00,40.00,2026-10-02\nW-302,Beta Freight,Kroger DC 88,2026-10-05 07:00,2026-10-05 07:00,2026-10-05 11:00,2,75.00,150.00,150.00,\n";
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var lastReport = "";
+document.getElementById("file").addEventListener("change", function (ev) {
+  var f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  var reader = new FileReader();
+  reader.onload = function () { inputEl.value = String(reader.result || ""); };
+  reader.readAsText(f);
+});
+document.getElementById("sample").addEventListener("click", function () { inputEl.value = SAMPLE; });
+document.getElementById("sample-clean").addEventListener("click", function () { inputEl.value = SAMPLE_CLEAN; });
+document.getElementById("sample-warnings").addEventListener("click", function () { inputEl.value = SAMPLE_WARNINGS; });
+document.getElementById("run").addEventListener("click", function () {
+  var options = { freeHours: document.getElementById("opt-free").value, minRate: document.getElementById("opt-minrate").value, claimDays: document.getElementById("opt-claimdays").value, asOf: document.getElementById("opt-asof").value };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+});
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = "truck-detention-report.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
